@@ -1,9 +1,7 @@
-from fileinput import close
-
 import pygame
 import random
 from enum import Enum
-from collections import namedtuple
+from collections import namedtuple, deque
 import numpy as np
 
 pygame.init()
@@ -34,14 +32,26 @@ BLUE2 = (0, 100, 255)
 BLACK = (0, 0, 0)
 
 BLOCK_SIZE = 20
-SPEED = 20
+SPEED = 100
+
+CLOCK_WISE = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
+
+
+def step_point(pt, direction):
+    x, y = pt.x, pt.y
+    if direction == Direction.RIGHT:  x += BLOCK_SIZE
+    elif direction == Direction.LEFT: x -= BLOCK_SIZE
+    elif direction == Direction.UP:   y -= BLOCK_SIZE
+    elif direction == Direction.DOWN: y += BLOCK_SIZE
+    return Point(x, y)
 
 
 class SnakeGame:
 
-    def __init__(self, w=640, h=480):
+    def __init__(self, w=640, h=480, render=True):
         self.w = w
         self.h = h
+        self.render = render
         # init display
         self.display = pygame.display.set_mode((self.w, self.h))
         pygame.display.set_caption('Snake')
@@ -100,10 +110,14 @@ class SnakeGame:
             self.snake.pop()
             dist_after = abs(self.head.x - self.food.x) + abs(self.head.y - self.food.y)
             reward = 1 if dist_after < dist_before else -1
+            # Penalize entering a trapped area (accessible space < snake length means the snake will die)
+            if self.get_accessible_area(self.head, set(self.snake[1:])) < len(self.snake):
+                reward -= 10
 
         # 5. update ui and clock
-        self._update_ui()
-        self.clock.tick(SPEED)
+        if self.render:
+            self._update_ui()
+            self.clock.tick(SPEED)
         # 6. return game over and score
         return reward, game_over, self.score
 
@@ -118,6 +132,25 @@ class SnakeGame:
             return True
 
         return False
+
+    def get_accessible_area(self, start_pt, obstacles):
+        """BFS flood fill: count grid cells reachable from start_pt, avoiding obstacles and walls."""
+        if (start_pt in obstacles or
+                start_pt.x < 0 or start_pt.x >= self.w or
+                start_pt.y < 0 or start_pt.y >= self.h):
+            return 0
+        visited = set()
+        queue = deque([start_pt])
+        visited.add(start_pt)
+        while queue:
+            pt = queue.popleft()
+            for dx, dy in [(BLOCK_SIZE, 0), (-BLOCK_SIZE, 0), (0, BLOCK_SIZE), (0, -BLOCK_SIZE)]:
+                npt = Point(pt.x + dx, pt.y + dy)
+                if (npt not in visited and npt not in obstacles and
+                        0 <= npt.x < self.w and 0 <= npt.y < self.h):
+                    visited.add(npt)
+                    queue.append(npt)
+        return len(visited)
 
     def _update_ui(self):
         self.display.fill(BLACK)
@@ -134,28 +167,11 @@ class SnakeGame:
 
     def _move(self, action):
         # action: [straight, right, left]
+        idx = CLOCK_WISE.index(self.direction)
+        if np.array_equal(action, [0, 1, 0]):
+            self.direction = CLOCK_WISE[(idx + 1) % 4]
+        elif np.array_equal(action, [0, 0, 1]):
+            self.direction = CLOCK_WISE[(idx - 1) % 4]
+        # else [1, 0, 0]: straight, direction unchanged
 
-        clock_wise = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
-        idx = clock_wise.index(self.direction)
-
-        if np.array_equal(action, [1, 0, 0]):
-            self.direction = clock_wise[idx]
-        elif np.array_equal(action, [0, 1, 0]):
-            new_idx = (idx + 1) % len(clock_wise)
-            self.direction = clock_wise[new_idx]
-        else:
-            new_idx = abs((idx - 1) % len(clock_wise))
-            self.direction = clock_wise[new_idx]
-
-        x = self.head.x
-        y = self.head.y
-        if self.direction == Direction.RIGHT:
-            x += BLOCK_SIZE
-        elif self.direction == Direction.LEFT:
-            x -= BLOCK_SIZE
-        elif self.direction == Direction.DOWN:
-            y += BLOCK_SIZE
-        elif self.direction == Direction.UP:
-            y -= BLOCK_SIZE
-
-        self.head = Point(x, y)
+        self.head = step_point(self.head, self.direction)

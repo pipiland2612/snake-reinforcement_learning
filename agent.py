@@ -3,8 +3,8 @@ import random
 import torch
 import numpy as np
 from collections import deque
-from model import Linear_QNet
-from snake_game import SnakeGame, Direction, Point, BLOCK_SIZE
+from model import Linear_QNet, QTrainer
+from snake_game import SnakeGame, Direction, Point, BLOCK_SIZE, CLOCK_WISE, step_point
 from helper import plot
 
 
@@ -19,70 +19,51 @@ class Agent:
         self.n_games = 0
         self.gamma = 0.9
         self.memory = deque(maxlen=MAX_MEMORY_SIZE)
-        self.model = Linear_QNet(14, 256, 3)
-        self.trainer = None
+        self.model = Linear_QNet(17, 256, 3)
+        self.trainer = QTrainer(self.model, lr=LR, gamma=self.gamma)
         self.action_counts = np.zeros(3)
         self.total_count = 0
 
     def get_state(self, game):
         head = game.snake[0]
-        l  = Point(head.x - BLOCK_SIZE,     head.y)
-        r  = Point(head.x + BLOCK_SIZE,     head.y)
-        u  = Point(head.x,               head.y - BLOCK_SIZE)
-        d  = Point(head.x,               head.y + BLOCK_SIZE)
-        l2 = Point(head.x - 2*BLOCK_SIZE,   head.y)
-        r2 = Point(head.x + 2*BLOCK_SIZE,   head.y)
-        u2 = Point(head.x,               head.y - 2*BLOCK_SIZE)
-        d2 = Point(head.x,               head.y + 2*BLOCK_SIZE)
+        idx = CLOCK_WISE.index(game.direction)
 
-        dir_l = game.direction == Direction.LEFT
-        dir_r = game.direction == Direction.RIGHT
-        dir_u = game.direction == Direction.UP
-        dir_d = game.direction == Direction.DOWN
+        # Next head positions for each relative action (straight / turn-right / turn-left)
+        next_straight = step_point(head, CLOCK_WISE[idx])
+        next_right    = step_point(head, CLOCK_WISE[(idx + 1) % 4])
+        next_left     = step_point(head, CLOCK_WISE[(idx - 1) % 4])
+
+        # Two-step positions in the same relative directions
+        next_straight2 = step_point(next_straight, CLOCK_WISE[idx])
+        next_right2    = step_point(next_right,    CLOCK_WISE[(idx + 1) % 4])
+        next_left2     = step_point(next_left,     CLOCK_WISE[(idx - 1) % 4])
+
+        # Obstacles = current body minus tail (future body positions after one step without food)
+        obstacles = set(game.snake[:-1])
+        snake_len = len(game.snake)
 
         state = [
-            # danger straight
-            (dir_r and game.is_collision(r)) or
-            (dir_l and game.is_collision(l)) or
-            (dir_u and game.is_collision(u)) or
-            (dir_d and game.is_collision(d)),
+            game.is_collision(next_straight),   # danger straight
+            game.is_collision(next_right),       # danger right
+            game.is_collision(next_left),        # danger left
 
-            # danger right
-            (dir_u and game.is_collision(r)) or
-            (dir_d and game.is_collision(l)) or
-            (dir_l and game.is_collision(u)) or
-            (dir_r and game.is_collision(d)),
+            game.is_collision(next_straight2),   # danger 2 steps straight
+            game.is_collision(next_right2),      # danger 2 steps right
+            game.is_collision(next_left2),       # danger 2 steps left
 
-            # danger left
-            (dir_d and game.is_collision(r)) or
-            (dir_u and game.is_collision(l)) or
-            (dir_r and game.is_collision(u)) or
-            (dir_l and game.is_collision(d)),
+            game.direction == Direction.LEFT,
+            game.direction == Direction.RIGHT,
+            game.direction == Direction.DOWN,
+            game.direction == Direction.UP,
 
-            # danger 2 steps straight
-            (dir_r and game.is_collision(r2)) or
-            (dir_l and game.is_collision(l2)) or
-            (dir_u and game.is_collision(u2)) or
-            (dir_d and game.is_collision(d2)),
+            game.food.x < game.head.x,  # food left
+            game.food.x > game.head.x,  # food right
+            game.food.y < game.head.y,  # food up
+            game.food.y > game.head.y,  # food down
 
-            # danger 2 steps right
-            (dir_u and game.is_collision(r2)) or
-            (dir_d and game.is_collision(l2)) or
-            (dir_l and game.is_collision(u2)) or
-            (dir_r and game.is_collision(d2)),
-
-            # danger 2 steps left
-            (dir_d and game.is_collision(r2)) or
-            (dir_u and game.is_collision(l2)) or
-            (dir_r and game.is_collision(u2)) or
-            (dir_l and game.is_collision(d2)),
-
-            dir_l, dir_r, dir_d, dir_u,
-
-            game.food.x < game.head.x, # food left
-            game.food.x > game.head.x, # food right
-            game.food.y < game.head.y, # food up
-            game.food.y > game.head.y, # food down
+            game.get_accessible_area(next_straight, obstacles) < snake_len,  # trapped straight
+            game.get_accessible_area(next_right,    obstacles) < snake_len,  # trapped right
+            game.get_accessible_area(next_left,     obstacles) < snake_len,  # trapped left
         ]
 
         return np.array(state, dtype=int)
@@ -99,7 +80,7 @@ class Agent:
         states, actions, rewards, next_states, dones = zip(*mini_sample)
         self.trainer.train_step(states, actions, rewards, next_states, dones)
 
-    def train_short_memory(self,  state, action, reward, next_state, done):
+    def train_short_memory(self, state, action, reward, next_state, done):
         self.trainer.train_step(state, action, reward, next_state, done)
 
     def get_action(self, state):
@@ -107,14 +88,15 @@ class Agent:
         final_move = [0, 0, 0]
 
         state0 = torch.tensor(state, dtype=torch.float)
-        q_values = self.model.predict(state0).detach().numpy()
+        q_values = self.model(state0).detach().numpy()
 
         # UCB1: score(a) = Q(a) + c * sqrt(ln(N) / n(a))
         c = 2.0
+        safe_counts = np.where(self.action_counts == 0, 1, self.action_counts)
         ucb_scores = np.where(
             self.action_counts == 0,
             np.inf,
-            q_values + c * np.sqrt(np.log(self.total_count) / self.action_counts)
+            q_values + c * np.sqrt(np.log(self.total_count) / safe_counts)
         )
 
         move = int(np.argmax(ucb_scores))
@@ -130,7 +112,7 @@ def train():
     total_score = 0
     record = 0
     agent = Agent()
-    game = SnakeGame()
+    game = SnakeGame(render=True)
 
     while True:
         # get state
