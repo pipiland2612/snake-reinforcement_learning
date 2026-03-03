@@ -1,3 +1,4 @@
+import copy
 import torch
 import torch.optim as optim
 import torch.nn as nn
@@ -27,10 +28,15 @@ class Linear_QNet(nn.Module):
 class QTrainer:
     def __init__(self, model, lr, gamma):
         self.model = model
+        self.target_model = copy.deepcopy(model)
+        self.target_model.eval()
         self.lr = lr
         self.gamma = gamma
         self.optim = optim.Adam(self.model.parameters(), lr=self.lr)
         self.criterion = nn.MSELoss()
+
+    def update_target(self):
+        self.target_model.load_state_dict(self.model.state_dict())
 
     def train_step(self, state, action, reward, next_state, done):
         state = torch.FloatTensor(state)
@@ -51,9 +57,9 @@ class QTrainer:
         for idx in range(len(done)):
             Q_next = reward[idx]
             if not done[idx]:
-                Q_next = reward + self.gamma * torch.max(self.model(next_state[idx]))
+                Q_next = reward[idx] + self.gamma * torch.max(self.target_model(next_state[idx]))
 
-            target[idx][torch.argmax(action).item()] = Q_next
+            target[idx][torch.argmax(action[idx]).item()] = Q_next
 
         self.optim.zero_grad()
         loss = self.criterion(target, pred)

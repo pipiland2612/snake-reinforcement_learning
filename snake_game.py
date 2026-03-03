@@ -79,6 +79,7 @@ class SnakeGame:
                 quit()
 
         # 2. move
+        dist_before = abs(self.head.x - self.food.x) + abs(self.head.y - self.food.y)
         self._move(action)  # update the head
         self.snake.insert(0, self.head)
 
@@ -97,6 +98,8 @@ class SnakeGame:
             self._place_food()
         else:
             self.snake.pop()
+            dist_after = abs(self.head.x - self.food.x) + abs(self.head.y - self.food.y)
+            reward = 1 if dist_after < dist_before else -1
 
         # 5. update ui and clock
         self._update_ui()
@@ -132,7 +135,7 @@ class SnakeGame:
     def _move(self, action):
         # action: [straight, right, left]
 
-        clock_wise = [Direction.RIGHT, Direction.DOWN, Direction.DOWN, Direction.UP]
+        clock_wise = [Direction.RIGHT, Direction.DOWN, Direction.LEFT, Direction.UP]
         idx = clock_wise.index(self.direction)
 
         if np.array_equal(action, [1, 0, 0]):

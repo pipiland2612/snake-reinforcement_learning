@@ -19,17 +19,21 @@ class Agent:
         self.n_games = 0
         self.gamma = 0.9
         self.memory = deque(maxlen=MAX_MEMORY_SIZE)
-        self.model = Linear_QNet(11, 256, 3)
+        self.model = Linear_QNet(14, 256, 3)
         self.trainer = None
         self.action_counts = np.zeros(3)
         self.total_count = 0
 
     def get_state(self, game):
         head = game.snake[0]
-        l = Point(head.x - BLOCK_SIZE, head.y)
-        r = Point(head.x + BLOCK_SIZE, head.y)
-        u = Point(head.x, head.y - BLOCK_SIZE)
-        d = Point(head.x, head.y + BLOCK_SIZE)
+        l  = Point(head.x - BLOCK_SIZE,     head.y)
+        r  = Point(head.x + BLOCK_SIZE,     head.y)
+        u  = Point(head.x,               head.y - BLOCK_SIZE)
+        d  = Point(head.x,               head.y + BLOCK_SIZE)
+        l2 = Point(head.x - 2*BLOCK_SIZE,   head.y)
+        r2 = Point(head.x + 2*BLOCK_SIZE,   head.y)
+        u2 = Point(head.x,               head.y - 2*BLOCK_SIZE)
+        d2 = Point(head.x,               head.y + 2*BLOCK_SIZE)
 
         dir_l = game.direction == Direction.LEFT
         dir_r = game.direction == Direction.RIGHT
@@ -55,12 +59,30 @@ class Agent:
             (dir_r and game.is_collision(u)) or
             (dir_l and game.is_collision(d)),
 
+            # danger 2 steps straight
+            (dir_r and game.is_collision(r2)) or
+            (dir_l and game.is_collision(l2)) or
+            (dir_u and game.is_collision(u2)) or
+            (dir_d and game.is_collision(d2)),
+
+            # danger 2 steps right
+            (dir_u and game.is_collision(r2)) or
+            (dir_d and game.is_collision(l2)) or
+            (dir_l and game.is_collision(u2)) or
+            (dir_r and game.is_collision(d2)),
+
+            # danger 2 steps left
+            (dir_d and game.is_collision(r2)) or
+            (dir_u and game.is_collision(l2)) or
+            (dir_r and game.is_collision(u2)) or
+            (dir_l and game.is_collision(d2)),
+
             dir_l, dir_r, dir_d, dir_u,
 
             game.food.x < game.head.x, # food left
             game.food.x > game.head.x, # food right
             game.food.y < game.head.y, # food up
-            game.food.y < game.head.y, # food down
+            game.food.y > game.head.y, # food down
         ]
 
         return np.array(state, dtype=int)
@@ -126,7 +148,10 @@ def train():
             # train long memory
             game.reset()
             agent.n_games += 1
+            agent.action_counts = np.zeros(3)
+            agent.total_count = 0
             agent.train_long_memory()
+            agent.trainer.update_target()
 
             if score > record:
                 record = score
